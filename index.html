@@ -186,7 +186,27 @@ a:focus-visible { outline: 2px solid currentColor; outline-offset: 5px; }
 .portrait-motion { opacity: 0; }
 .portrait-motion.is-ready { opacity: 1; }
 .draws-frames video.portrait-motion { opacity: 0; }
-.portrait-gesture { display: none; }
+.portrait-tilt {
+  position: absolute;
+  z-index: 1;
+  inset: auto 0 14%;
+  color: var(--hero-ink);
+  text-align: center;
+  font-size: .875rem;
+  text-shadow: 0 1px 5px var(--hero-base);
+}
+.portrait-tilt button {
+  min-height: 44px;
+  padding: 0 16px;
+  border: 1px solid #e7dac97d;
+  border-radius: 24px;
+  background: #211d17d9;
+  color: inherit;
+  font: inherit;
+  pointer-events: auto;
+}
+.portrait-tilt span { display: block; }
+.portrait-tilt button:not([hidden]) + span:not(:empty) { margin-top: 5px; }
 
 .portrait::after { content: ""; position: absolute; inset: 0; background: linear-gradient(0deg, #211d1763, transparent 31%); }
 
@@ -254,25 +274,6 @@ a:focus-visible { outline: 2px solid currentColor; outline-offset: 5px; }
   }
   .portrait::after {
     background: linear-gradient(180deg, #211d177d, transparent 19%, transparent 53%, var(--hero-base) 100%);
-  }
-}
-
-@media (max-width: 920px), (hover: none) and (pointer: coarse) {
-  .portrait[data-touch-turn] { pointer-events: auto; touch-action: pan-y pinch-zoom; }
-}
-
-@media (hover: none) and (pointer: coarse) {
-  .portrait-gesture {
-    position: absolute;
-    z-index: 1;
-    inset: auto 0 15%;
-    display: block;
-    color: var(--hero-muted);
-    text-align: center;
-    font-size: .875rem;
-    letter-spacing: .08em;
-    text-shadow: 0 1px 5px var(--hero-base);
-    user-select: none;
   }
 }
 
@@ -390,7 +391,7 @@ a:focus-visible { outline: 2px solid currentColor; outline-offset: 5px; }
           <a href="#projects"><span>校园与调研</span><strong>活动与实地调研</strong></a>
         </div>
       </nav>
-      <figure class="portrait" data-touch-turn>
+      <figure class="portrait">
         <img class="portrait-media" src="portrait-umber-poster.jpg" fetchpriority="high"
              width="1600" height="900" alt="戴圆框眼镜的毛毡玩偶">
         <video id="portrait-preview" class="portrait-media portrait-motion"
@@ -401,7 +402,10 @@ a:focus-visible { outline: 2px solid currentColor; outline-offset: 5px; }
                preload="auto" muted playsinline aria-hidden="true"></video>
         <canvas id="portrait-output" class="portrait-media portrait-motion"
                 width="1280" height="720" aria-hidden="true"></canvas>
-        <figcaption class="portrait-gesture">左右滑动人物</figcaption>
+        <figcaption class="portrait-tilt" id="portrait-tilt" hidden>
+          <button type="button">启用倾斜转头</button>
+          <span role="status"></span>
+        </figcaption>
       </figure>
       <div class="page-width hero-inner">
         <div class="hero-copy">
@@ -518,11 +522,108 @@ function frameAt(time) {
   return from;
 }
 
+function trackPortraitTilt(control, onTilt, primeVideo) {
+  const button = control.querySelector('button');
+  const status = control.querySelector('[role="status"]');
+  const orientationAPI = window.DeviceOrientationEvent;
+  const motionAPI = window.DeviceMotionEvent;
+  const permissionAPI = typeof orientationAPI?.requestPermission === 'function' ? orientationAPI : motionAPI;
+  const requestsPermission = typeof permissionAPI?.requestPermission === 'function';
+  const unavailable = /MicroMessenger/i.test(navigator.userAgent) ? '当前微信未提供倾斜数据' : '未收到手机倾斜数据';
+  let source;
+  let screenAngle;
+  let neutral;
+  let received = false;
+  let visible = true;
+  let promptTimer;
+
+  function show(message, showButton) {
+    status.textContent = message;
+    button.hidden = !showButton;
+    control.hidden = !showButton && !message;
+  }
+
+  function tilt(x, y, z, input) {
+    if (document.hidden || !visible || Math.hypot(x, y, z) < .1) return;
+    const angle = ((window.screen.orientation?.angle ?? window.orientation ?? 0) + 360) % 360;
+    const radians = angle * Math.PI / 180;
+    const across = x * Math.cos(radians) + y * Math.sin(radians);
+    const vertical = -x * Math.sin(radians) + y * Math.cos(radians);
+    const degrees = Math.atan2(-across, Math.hypot(vertical, z)) * 180 / Math.PI;
+
+    if (!received) {
+      received = true;
+      clearTimeout(promptTimer);
+      show('轻轻左右倾斜手机', false);
+      setTimeout(() => show('', false), 2300);
+    }
+
+    if (neutral === undefined || screenAngle !== angle || source !== input) {
+      neutral = degrees;
+      screenAngle = angle;
+      source = input;
+    }
+    const delta = degrees - neutral;
+    const turn = Math.sign(delta) * Math.min(1, Math.max(0, Math.abs(delta) - 2) / 24);
+    onTilt(turn);
+  }
+
+  if (!window.isSecureContext || (!orientationAPI && !motionAPI)) {
+    show(unavailable, false);
+    return;
+  }
+
+  window.addEventListener('deviceorientation', ({ beta, gamma }) => {
+    if (!Number.isFinite(beta) || !Number.isFinite(gamma)) return;
+    const pitch = beta * Math.PI / 180;
+    const roll = gamma * Math.PI / 180;
+    tilt(-Math.cos(pitch) * Math.sin(roll), Math.sin(pitch), Math.cos(pitch) * Math.cos(roll), 'orientation');
+  }, { passive: true });
+  window.addEventListener('devicemotion', ({ accelerationIncludingGravity: gravity }) => {
+    if (!gravity || source === 'orientation') return;
+    const { x, y, z } = gravity;
+    if ([x, y, z].every(Number.isFinite)) tilt(x, y, z, 'motion');
+  }, { passive: true });
+
+  if ('IntersectionObserver' in window) {
+    new IntersectionObserver(([entry]) => {
+      visible = entry.isIntersecting;
+      if (!visible) neutral = undefined;
+    }).observe(control.parentElement);
+  }
+  document.addEventListener('visibilitychange', () => {
+    source = undefined;
+    neutral = undefined;
+  });
+
+  promptTimer = setTimeout(() => show('', true), 850);
+  button.addEventListener('click', async () => {
+    button.disabled = true;
+    clearTimeout(promptTimer);
+    try {
+      const decision = requestsPermission ? permissionAPI.requestPermission() : 'granted';
+      primeVideo();
+      if (await decision !== 'granted') {
+        show('动作感应权限未开启', true);
+        return;
+      }
+      if (received) return;
+      show('请轻轻倾斜手机', false);
+      promptTimer = setTimeout(() => show(unavailable, true), 3000);
+    } catch {
+      if (!received) show(unavailable, true);
+    } finally {
+      button.disabled = false;
+    }
+  });
+}
+
 function startPortrait(preview, hd) {
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
   const turnResponseMs = Number(preview.dataset.turnResponseMs) || 70;
-  const touchSurface = preview.closest('[data-touch-turn]');
-  const deferHD = touchSurface && matchMedia('(hover: none) and (pointer: coarse)').matches;
+  const tiltControl = document.querySelector('#portrait-tilt');
+  const useTilt = tiltControl && (matchMedia('(hover: none) and (pointer: coarse)').matches ||
+    /iPhone|iPad|iPod|Android/i.test(navigator.userAgent));
   const duration = 4.042;
   const output = document.querySelector('#portrait-output');
   const context = output?.getContext('2d', { alpha: false });
@@ -536,8 +637,9 @@ function startPortrait(preview, hd) {
   let animation = 0;
   let following = false;
   let hdStarted = false;
-  let touch;
-  let useAV1 = Boolean(hd.dataset.av1 && hd.canPlayType('video/mp4; codecs="av01.0.08M.08"'));
+  let primingVideo = false;
+  let primedVideo = false;
+  let useAV1 = !useTilt && Boolean(hd.dataset.av1 && hd.canPlayType('video/mp4; codecs="av01.0.08M.08"'));
 
   function queue() {
     if (!animation) animation = requestAnimationFrame(step);
@@ -560,6 +662,7 @@ function startPortrait(preview, hd) {
 
   function step(now) {
     animation = 0;
+    if (primingVideo) return;
     const dt = previousTick === undefined ? 16 : Math.min(now - previousTick, 50);
     previousTick = now;
     position += (target - position) * (reducedMotion.matches ? 1 : 1 - Math.exp(-dt / turnResponseMs));
@@ -600,35 +703,11 @@ function startPortrait(preview, hd) {
   }
 
   function move(event) {
-    if (!event.isPrimary || (touchSurface && event.pointerType === 'touch')) return;
+    if (!event.isPrimary || useTilt) return;
     follow(phaseAt(event.clientX, window.innerWidth));
   }
 
-  function startTouch(event) {
-    if (!event.isPrimary || event.pointerType !== 'touch') return;
-    touch = { id: event.pointerId, x: event.clientX, y: event.clientY, phase: target, axis: null };
-  }
-
-  function moveTouch(event) {
-    if (event.pointerId !== touch?.id) return;
-    const dx = event.clientX - touch.x;
-    const dy = event.clientY - touch.y;
-    if (touch.axis === null) {
-      if (Math.max(Math.abs(dx), Math.abs(dy)) < 9) return;
-      touch.axis = Math.abs(dx) > Math.abs(dy) * 1.2 ? 'horizontal' : 'vertical';
-      if (touch.axis === 'horizontal') startHD();
-    }
-    if (touch.axis !== 'horizontal') return;
-    const span = Math.min(280, touchSurface.clientWidth * .72);
-    follow(Math.max(0, Math.min(1, touch.phase + dx / span)));
-  }
-
-  function endTouch(event) {
-    if (event.pointerId === touch?.id) touch = undefined;
-  }
-
   function leave() {
-    touch = undefined;
     following = false;
     cancelAnimationFrame(animation);
     animation = 0;
@@ -639,7 +718,7 @@ function startPortrait(preview, hd) {
   async function load(element, filename = element.dataset.video) {
     const file = new URL(filename, document.baseURI);
     let source = file.href;
-    if (file.protocol !== 'file:') {
+    if (!useTilt && file.protocol !== 'file:') {
       try {
         const response = await fetch(file);
         if (response.ok) source = URL.createObjectURL(await response.blob());
@@ -664,6 +743,18 @@ function startPortrait(preview, hd) {
     load(hd, useAV1 ? hd.dataset.av1 : hd.dataset.video);
   }
 
+  function primeVideo() {
+    if (primingVideo || primedVideo) return;
+    const element = video;
+    primingVideo = true;
+    element.play().then(() => { primedVideo = true; }, () => {}).finally(() => {
+      element.pause();
+      primingVideo = false;
+      requestedFrame = -1;
+      queue();
+    });
+  }
+
   hd.addEventListener('error', () => {
     if (!useAV1) return;
     useAV1 = false;
@@ -675,13 +766,15 @@ function startPortrait(preview, hd) {
 
   for (const element of [preview, hd]) {
     element.addEventListener('loadedmetadata', queue);
-    element.addEventListener('seeked', () => {
-      if (element === video && element.readyState >= 2) {
+    function presentFrame() {
+      if (!primingVideo && requestedFrame >= 0 && element === video && element.readyState >= 2) {
         showFrame(element);
-        if (element === preview && !deferHD) startHD();
+        if (element === preview && !useTilt) startHD();
       }
       queue();
-    });
+    }
+    element.addEventListener('seeked', presentFrame);
+    if (useTilt) element.addEventListener('loadeddata', presentFrame);
   }
   preview.addEventListener('error', () => {
     if (video !== preview || !preview.hasAttribute('src')) return;
@@ -694,18 +787,19 @@ function startPortrait(preview, hd) {
   window.addEventListener('pointermove', move, { passive: true });
   window.addEventListener('pointerdown', move, { passive: true });
   document.documentElement.addEventListener('pointerenter', move, { passive: true });
-  document.documentElement.addEventListener('pointerleave', event => {
-    if (!touchSurface || event.pointerType !== 'touch') leave();
-  });
-  if (touchSurface) {
-    touchSurface.addEventListener('pointerdown', startTouch, { passive: true });
-    touchSurface.addEventListener('pointermove', moveTouch, { passive: true });
-    touchSurface.addEventListener('pointerup', endTouch, { passive: true });
-    touchSurface.addEventListener('pointercancel', endTouch, { passive: true });
+  if (!useTilt) {
+    document.documentElement.addEventListener('pointerleave', leave);
+    window.addEventListener('blur', leave);
   }
-  window.addEventListener('blur', leave);
   document.addEventListener('visibilitychange', () => { if (document.hidden) leave(); });
   load(preview);
+  if (useTilt) {
+    trackPortraitTilt(tiltControl, turn => {
+      if (turn !== 0) startHD();
+      const phase = frontalPhase + turn * (turn < 0 ? frontalPhase : 1 - frontalPhase);
+      if (Math.abs(target - phase) > .001) follow(phase);
+    }, primeVideo);
+  }
 }
 
 startPortrait(document.querySelector('#portrait-preview'), document.querySelector('#portrait-hd'));

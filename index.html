@@ -435,7 +435,7 @@ a:focus-visible { outline: 2px solid currentColor; outline-offset: 5px; }
         </div>
         <p class="hero-note">我主修会计，做过供应商应付、费用审核，也参与过企业年审。</p>
         <div class="motion-access" data-tilt-access hidden>
-          <button type="button">开启体感</button>
+          <button type="button">允许体感</button>
           <span role="status"></span>
         </div>
       </div>
@@ -658,34 +658,38 @@ function trackPortraitTilt(portrait, control, onTilt, prepareVideo, hasRenderedT
     neutral = undefined;
   });
 
-  waitForSensor = setTimeout(() => show('', true), 1250);
-  button.addEventListener('click', async () => {
-    if (received) {
-      prepareVideo(true);
-      show('请左右倾斜手机', false);
-      if (watchForFrame) clearTimeout(watchForFrame);
-      watchForFrame = setTimeout(checkFrame, 2400);
-      return;
-    }
-    button.disabled = true;
+  async function requestAccess(automatic) {
+    button.disabled = !automatic;
     clearTimeout(waitForSensor);
     try {
-      const access = canRequest ? permissionAPI.requestPermission() : 'granted';
-      prepareVideo();
+      const access = permissionAPI.requestPermission();
+      if (!automatic) prepareVideo();
       const permission = await access;
       if (received) return;
       if (permission !== 'granted') {
         show('体感权限未开启', true);
         return;
       }
-      show('请左右倾斜手机', false);
-      waitForSensor = setTimeout(() => show(noData, canRequest), 3200);
+      if (!automatic) show('请左右倾斜手机', false);
+      waitForSensor = setTimeout(() => show(noData, true), 3200);
     } catch {
-      if (!received) show(noData, canRequest);
+      if (!received) show(automatic ? '允许后可倾斜手机转头' : '体感权限未开启', true);
     } finally {
       button.disabled = false;
     }
+  }
+
+  button.addEventListener('click', () => {
+    if (!received) return requestAccess(false);
+    prepareVideo(true);
+    show('请左右倾斜手机', false);
+    if (watchForFrame) clearTimeout(watchForFrame);
+    watchForFrame = setTimeout(checkFrame, 2400);
   });
+
+  // Stored permission can resolve here. Browsers that need a gesture reject and reveal the button.
+  if (canRequest) requestAccess(true);
+  else waitForSensor = setTimeout(() => show(noData, false), 2500);
 }
 
 function startPortrait(preview, hd) {
